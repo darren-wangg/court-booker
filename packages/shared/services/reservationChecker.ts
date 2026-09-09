@@ -5,6 +5,7 @@ import axios from "axios";
 import * as cheerio from "cheerio";
 import { getUser, User, amenityUrl, timeouts } from "../config";
 import { appToday, daysFrom, formatLabel, splitYmd, APP_TIMEZONE } from "../utils/dates";
+import { fillLoginForm, captureFailureArtifacts } from "../utils/avalonLogin";
 
 // Increase timeouts in CI environments where network might be slower
 const SIXTY_SECONDS = 60 * 1000;
@@ -498,21 +499,14 @@ export default class ReservationChecker {
       // timeout and fail the whole hourly run.
       await this.page.goto(amenityUrl, { waitUntil: "domcontentloaded" });
 
-      // Wait for login form
-      await this.page.waitForSelector(
-        'input[type="text"], input[name="email"], input[id*="email"]',
-        {
-          timeout: timeouts.waitForSelector,
-        }
+      // Wait for the login form and fill it in. AvalonAccess serves an Auth0
+      // variant at random that hides the credential form, so this reveals it.
+      const submitButton = await fillLoginForm(
+        this.page,
+        this.user.email,
+        this.user.password,
+        timeouts.waitForSelector
       );
-
-      const emailSelector = await this.findEmailField();
-      await this.page.type(emailSelector, this.user.email);
-
-      const passwordSelector = await this.findPasswordField();
-      await this.page.type(passwordSelector, this.user.password);
-
-      const submitButton = await this.findSubmitButton();
       
       // Add debug logging for CI
       if (process.env.GITHUB_ACTIONS) {
@@ -561,59 +555,9 @@ export default class ReservationChecker {
       );
     } catch (error) {
       console.error("Login failed: ", error);
+      await captureFailureArtifacts(this.page, "login");
       throw error;
     }
-  }
-
-  async findEmailField() {
-    const selectors = [
-      'input[type="text"]',
-      'input[name="UserName"]',
-      'input[id*="UserName"]',
-    ];
-
-    for (const selector of selectors) {
-      const element = await this.page.$(selector);
-      if (element) {
-        return selector;
-      }
-    }
-
-    throw new Error("Email field not found");
-  }
-
-  async findPasswordField() {
-    const selectors = [
-      'input[type="password"]',
-      'input[name="password"]',
-      'input[id*="password"]',
-    ];
-
-    for (const selector of selectors) {
-      const element = await this.page.$(selector);
-      if (element) {
-        return selector;
-      }
-    }
-
-    throw new Error("Password field not found");
-  }
-
-  async findSubmitButton() {
-    const selectors = [
-      'button[type="submit"]',
-      'button:has-text("Sign In")',
-      'button[id*="submit-sign-in"]',
-    ];
-
-    for (const selector of selectors) {
-      const element = await this.page.$(selector);
-      if (element) {
-        return selector;
-      }
-    }
-
-    throw new Error("Submit button not found");
   }
 
   async clickShowMoreReservations() {

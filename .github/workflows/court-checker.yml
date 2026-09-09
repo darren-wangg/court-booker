@@ -22,50 +22,29 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      # pnpm before setup-node so the `cache: pnpm` lookup can find the store.
+      # Version comes from the "packageManager" field in package.json.
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: "20"
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.6.0
+          cache: "pnpm"
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Build shared package
         run: pnpm --filter @court-booker/shared build
 
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libnss3 \
-            libatk-bridge2.0-0 \
-            libdrm2 \
-            libxkbcommon0 \
-            libxcomposite1 \
-            libxdamage1 \
-            libxrandr2 \
-            libgbm1 \
-            libxss1 \
-            libasound2t64 \
-            xvfb
-
-      - name: Install Playwright browsers
-        run: |
-          cd packages/shared
-          npx playwright install chromium
-          npx playwright install-deps chromium
-
-      - name: Start virtual display
-        run: |
-          export DISPLAY=:99
-          Xvfb :99 -screen 0 1024x768x24 > /dev/null 2>&1 &
+      # --with-deps pulls the exact system libraries this Chromium build needs,
+      # so the runner image can change without breaking a hand-written apt list.
+      - name: Install Playwright Chromium
+        run: pnpm --filter @court-booker/shared exec playwright install --with-deps chromium
 
       - name: Run court availability check
         env:
@@ -99,14 +78,14 @@ jobs:
           # Runtime configuration
           HEADLESS_MODE: true
           GITHUB_ACTIONS: true
-          DISPLAY: :99
         run: pnpm check
 
       - name: Upload debugging artifacts (if check fails)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: error-debug-artifacts
+          if-no-files-found: ignore
           path: |
             *.log
             logs/
