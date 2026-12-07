@@ -1,9 +1,9 @@
 // @ts-nocheck
 
-import { getUser, User, amenityUrl } from '../config';
+import { getUser, User, amenityUrl, headless } from '../config';
 import { PlaywrightBrowser } from '../utils/playwrightBrowser';
 import { Ymd, formatLabel, splitYmd } from '../utils/dates';
-import { fillLoginForm, captureFailureArtifacts } from '../utils/avalonLogin';
+import { loginToAvalon, captureFailureArtifacts } from '../utils/avalonLogin';
 
 interface TimeSlot {
   startHour: number;
@@ -57,7 +57,7 @@ export default class BookingService {
       
       // Standard Chrome initialization for local development using PlaywrightBrowser
       const launchOptions = {
-        headless: true,
+        headless,
         args: [
           "--no-sandbox",
           "--disable-setuid-sandbox",
@@ -207,19 +207,11 @@ export default class BookingService {
       // sockets open, so networkidle can hang until timeout and fail login.
       await this.page.goto(amenityUrl, { waitUntil: "domcontentloaded" });
 
-      // Wait for the login form and fill it in. AvalonAccess serves an Auth0
-      // variant at random that hides the credential form, so this reveals it.
-      const submitButton = await fillLoginForm(
-        this.page,
-        this.user!.email,
-        this.user!.password
-      );
-      // domcontentloaded instead of networkidle for the same reason as above —
-      // networkidle here frequently times out and breaks the whole booking.
-      await Promise.all([
-        this.page.waitForNavigation({ waitUntil: "domcontentloaded" }),
-        this.page.click(submitButton),
-      ]);
+      // Sign in through Auth0; it redirects back to the amenity page.
+      await loginToAvalon(this.page, this.user!.email, this.user!.password);
+      if (!this.page.url().includes('AmenityReservation')) {
+        await this.page.goto(amenityUrl, { waitUntil: "domcontentloaded" });
+      }
 
       await new Promise((resolve) => setTimeout(resolve, 2000));
       console.log('✅ Successfully logged in');

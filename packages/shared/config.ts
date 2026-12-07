@@ -89,6 +89,8 @@ export {
 
 export const amenityUrl = process.env.AMENITY_URL || 'https://www.avalonaccess.com/Information/Information/AmenityReservation?amenityKey=dd5c4252-e044-4012-a1e3-ec2e1a8cdddf';
 export const schedulePattern = process.env.SCHEDULE_PATTERN || '0 */2 * * *';
+// Headed unless HEADLESS_MODE=true: Auth0's Turnstile captcha on the login page
+// never passes in headless Chrome. CI runs headed under xvfb-run.
 export const headless = process.env.HEADLESS_MODE === 'true';
 export const timeouts = TIMEOUTS;
 

@@ -101,6 +101,10 @@ export class PlaywrightBrowser {
       ];
     }
 
+    // Hide navigator.webdriver: with it set, Auth0's Turnstile captcha on the
+    // login page never passes, even in headed Chrome.
+    playwrightOptions.args.push('--disable-blink-features=AutomationControlled');
+
     console.log('🎭 Launching Playwright Chromium...');
     this.browser = await chromium.launch(playwrightOptions);
     

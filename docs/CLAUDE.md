@@ -112,7 +112,7 @@ Environment is centralized via `src/config.ts` (plus `.env`/deployment secrets).
 
 - **Amenity + browser**
   - `AMENITY_URL` – allows overriding the amenity URL
-  - `HEADLESS_MODE` – set to `'true'` for headless (local dev only)
+  - `HEADLESS_MODE` – set to `'true'` for headless; headed by default because the Auth0 login captcha fails headless (CI runs headed under `xvfb-run`)
 
 - **Runtime flags**
   - `NODE_ENV` – affects cloud/production behavior (CloudChrome paths, longer timeouts, aggressive fallbacks)

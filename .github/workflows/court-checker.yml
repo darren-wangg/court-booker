@@ -76,9 +76,10 @@ jobs:
           AMENITY_URL: ${{ secrets.AMENITY_URL }}
 
           # Runtime configuration
-          HEADLESS_MODE: true
+          # Headed (under xvfb-run): Auth0's Turnstile captcha fails in headless Chrome.
+          HEADLESS_MODE: false
           GITHUB_ACTIONS: true
-        run: pnpm check
+        run: xvfb-run --auto-servernum pnpm check
 
       - name: Upload debugging artifacts (if check fails)
         if: failure()

@@ -3,9 +3,9 @@
 import { PlaywrightBrowser } from "../utils/playwrightBrowser";
 import axios from "axios";
 import * as cheerio from "cheerio";
-import { getUser, User, amenityUrl, timeouts } from "../config";
+import { getUser, User, amenityUrl, timeouts, headless } from "../config";
 import { appToday, daysFrom, formatLabel, splitYmd, APP_TIMEZONE } from "../utils/dates";
-import { fillLoginForm, captureFailureArtifacts } from "../utils/avalonLogin";
+import { loginToAvalon, captureFailureArtifacts } from "../utils/avalonLogin";
 
 // Increase timeouts in CI environments where network might be slower
 const SIXTY_SECONDS = 60 * 1000;
@@ -67,7 +67,7 @@ export default class ReservationChecker {
       
       // Enhanced configuration with CI-specific optimizations
       const launchOptions = {
-        headless: true,
+        headless,
         defaultViewport: null,
         executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || undefined,
         args: [
@@ -86,13 +86,8 @@ export default class ReservationChecker {
             "--disable-default-apps",
             "--disable-sync",
             "--disable-translate",
-            "--disable-web-security",
             "--disable-features=TranslateUI",
-            "--disable-ipc-flooding-protection",
-            "--allow-running-insecure-content",
-            "--ignore-certificate-errors",
-            "--ignore-ssl-errors",
-            "--ignore-certificate-errors-spki-list"
+            "--disable-ipc-flooding-protection"
           ] : [])
         ],
         timeout: NAVIGATION_TIMEOUT,
@@ -160,20 +155,8 @@ export default class ReservationChecker {
       if (process.env.GITHUB_ACTIONS) {
         console.log('🔍 Applying CI-specific browser configuration...');
         
-        // Set a realistic user agent
-        await this.page.setUserAgent('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36');
-        
-        // Set additional headers
-        await this.page.setExtraHTTPHeaders({
-          'Accept-Language': 'en-US,en;q=0.9',
-          'Accept-Encoding': 'gzip, deflate, br',
-          'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8',
-          'Upgrade-Insecure-Requests': '1',
-          'Sec-Fetch-Site': 'none',
-          'Sec-Fetch-Mode': 'navigate',
-          'Sec-Fetch-User': '?1',
-          'Cache-Control': 'max-age=0'
-        });
+        // No user-agent/header overrides: they were applied to every request,
+        // including XHRs, which hung AvalonAccess's CheckAccountStatus call.
 
         // Set viewport to common desktop size
         await this.page.setViewport({ width: 1366, height: 768 });
@@ -499,31 +482,18 @@ export default class ReservationChecker {
       // timeout and fail the whole hourly run.
       await this.page.goto(amenityUrl, { waitUntil: "domcontentloaded" });
 
-      // Wait for the login form and fill it in. AvalonAccess serves an Auth0
-      // variant at random that hides the credential form, so this reveals it.
-      const submitButton = await fillLoginForm(
+      // Sign in through Auth0; it redirects back to the amenity page.
+      console.log('🔍 Signing in via Auth0...');
+      await loginToAvalon(
         this.page,
         this.user.email,
         this.user.password,
         timeouts.waitForSelector
       );
-      
-      // Add debug logging for CI
-      if (process.env.GITHUB_ACTIONS) {
-        console.log('🔍 About to submit login form...');
-        const currentUrl = this.page.url();
-        console.log('🔍 Current URL before submit:', currentUrl);
+      if (!this.page.url().includes('AmenityReservation')) {
+        await this.page.goto(amenityUrl, { waitUntil: "domcontentloaded" });
       }
-      
-      // Click submit button without waiting for navigation
-      console.log('🔍 Clicking submit button...');
-      await this.page.click(submitButton);
-      
-      // Wait and check if login succeeded manually - longer wait for CI
-      const loginWaitTime = process.env.GITHUB_ACTIONS ? 8000 : 5000; // 8s for GHA, 5s otherwise
-      console.log(`🔍 Waiting ${loginWaitTime/1000}s for login to process...`);
-      await new Promise(resolve => setTimeout(resolve, loginWaitTime));
-      
+
       const currentUrl = this.page.url();
       console.log('🔍 Current URL after login attempt:', currentUrl);
       
