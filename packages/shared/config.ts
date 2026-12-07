@@ -89,7 +89,9 @@ export {
 
 export const amenityUrl = process.env.AMENITY_URL || 'https://www.avalonaccess.com/Information/Information/AmenityReservation?amenityKey=dd5c4252-e044-4012-a1e3-ec2e1a8cdddf';
 export const schedulePattern = process.env.SCHEDULE_PATTERN || '0 */2 * * *';
-export const headless = process.env.HEADLESS_MODE === 'true';
+// Headless by default. Set HEADLESS_MODE=false to run headed, which Auth0's
+// Turnstile captcha on the login page requires.
+export const headless = process.env.HEADLESS_MODE !== 'false';
 export const timeouts = TIMEOUTS;
 
 export type { User, Timeouts };

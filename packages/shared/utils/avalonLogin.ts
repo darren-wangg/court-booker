@@ -1,74 +1,157 @@
 /**
  * AvalonAccess sign-in.
  *
- * The portal is mid-migration to Auth0 and serves one of two variants at random
- * from the same /UserProfile/LogOn URL:
- *   - legacy (`useAuth0Variant = false`): #old-login-form is shown — #UserName +
- *     #Password posted straight to /UserProfile/LogOn.
- *   - auth0  (`useAuth0Variant = true`):  #new-login-form is shown — #signin-email
- *     only, which redirects to Auth0's hosted login page.
+ * AvalonAccess has finished its Auth0 migration: the legacy #UserName/#Password
+ * form is still in the DOM but no longer authenticates. Sign-in is now two steps:
+ *   1. avalonaccess.com/UserProfile/LogOn: enter the email in #signin-email and
+ *      click #auth0-sign-in, which redirects to Auth0's hosted login page.
+ *   2. auth.avaloncommunities.com/u/login: the email is prefilled in #username;
+ *      enter #password and submit. Auth0 then redirects back to AvalonAccess
+ *      (honouring the original ReturnUrl).
  *
- * Both variants render the legacy form in the DOM; only its `display` differs,
- * and its POST endpoint still authenticates. So instead of guessing which
- * variant we got (or driving Auth0's hosted page), always unhide the legacy form
- * and submit that.
- *
- * The old selectors broke on 2026-08-25 when this rollout started: #UserName is
- * now type="email" (it used to be type="text"), and the only visible
- * type="text" input on the Auth0 variant is the hidden confirmation-code field.
+ * The Auth0 page includes a Cloudflare Turnstile "Verify you are human"
+ * checkbox. Clicking it passes in headed Chrome but always fails in headless
+ * Chrome, so the browser must run headed (HEADLESS_MODE=false, under xvfb on CI).
  */
 
-const LEGACY_FORM = "#old-login-form";
-const AUTH0_FORM = "#new-login-form";
+export const AUTH0_HOST = "auth.avaloncommunities.com";
 
-export const EMAIL_FIELD = "#UserName";
-export const PASSWORD_FIELD = "#Password";
-export const SUBMIT_BUTTON = "#old-login-form button[type='submit']";
+const AVALON_EMAIL_FIELD = "#signin-email";
+const AVALON_CONTINUE_BUTTON = "#auth0-sign-in";
+const AVALON_EMAIL_ERROR = "#signin-email-error";
+const AVALON_CONFIRM_MODAL = "#confirm-account-modal";
+
+const AUTH0_EMAIL_FIELD = "input#username";
+const AUTH0_PASSWORD_FIELD = "input#password";
+// Auth0 also renders an aria-hidden duplicate submit button behind the inputs.
+const AUTH0_SUBMIT_BUTTON =
+  "button[type='submit'][name='action']:not([aria-hidden='true'])";
+const AUTH0_CAPTCHA = ".ulp-captcha-container";
+const AUTH0_CAPTCHA_TOKEN = ".ulp-captcha-container input[name='captcha']";
+const AUTH0_ERROR =
+  "[id^='error-element-'], .ulp-input-error-message, .ulp-alert, #prompt-alert";
+
+const isAuth0 = (url: string | URL) => new URL(String(url)).hostname === AUTH0_HOST;
 
 /**
- * Waits for the sign-in page, reveals the legacy form if the Auth0 variant was
- * served, and fills in the credentials. Returns the selector of the submit
- * button so the caller can decide how to wait for the navigation it triggers.
+ * Signs in from the AvalonAccess LogOn page (or an already-open Auth0 page) and
+ * resolves once Auth0 has redirected back to AvalonAccess. Throws with Auth0's
+ * error text when the credentials are rejected.
  */
-export async function fillLoginForm(
+export async function loginToAvalon(
   page: any,
   email: string,
   password: string,
-  timeout: number = 10000
-): Promise<string> {
-  // Attached, not visible: on the Auth0 variant these fields exist but are
-  // inside a display:none container.
-  await page.waitForSelector(`${EMAIL_FIELD}, ${PASSWORD_FIELD}`, {
-    timeout,
-    visible: false,
-  });
+  timeout: number = 15000
+): Promise<void> {
+  // Raw Playwright page: the Puppeteer-compatible wrapper has no waitForURL.
+  const pw = page._playwrightPage ?? page;
+  // Redirects through Auth0 can be slow, especially on CI runners.
+  const navigationTimeout = Math.max(timeout * 3, 30000);
 
-  const revealed = await page.evaluate(
-    (selectors: { legacy: string; auth0: string }) => {
-      const legacy = document.querySelector(selectors.legacy) as HTMLElement | null;
-      const auth0 = document.querySelector(selectors.auth0) as HTMLElement | null;
-      if (!legacy) return false;
-      legacy.style.display = "block";
-      if (auth0) auth0.style.display = "none";
-      return true;
-    },
-    { legacy: LEGACY_FORM, auth0: AUTH0_FORM }
-  );
+  if (!isAuth0(pw.url())) {
+    await pw.waitForSelector(AVALON_EMAIL_FIELD, { state: "visible", timeout });
+    await pw.fill(AVALON_EMAIL_FIELD, email);
 
-  if (!revealed) {
-    throw new Error(
-      "Legacy login form (#old-login-form) not found - AvalonAccess may have " +
-        "completed its Auth0 migration; the Auth0 hosted login flow now has to " +
-        "be implemented."
-    );
+    // #auth0-sign-in first POSTs the email to /UserProfile/CheckAccountStatus
+    // and only redirects to Auth0 for a confirmed account; otherwise it shows
+    // #signin-email-error or the confirm-account modal.
+    const redirected = pw
+      .waitForURL(isAuth0, { timeout: navigationTimeout, waitUntil: "domcontentloaded" })
+      .then(() => null);
+    const rejected = pw
+      .locator(AVALON_EMAIL_ERROR)
+      .filter({ hasText: /\S/ })
+      .waitFor({ state: "visible", timeout: navigationTimeout })
+      .then(async () => (await pw.innerText(AVALON_EMAIL_ERROR)).trim());
+    const unconfirmed = pw
+      .waitForSelector(AVALON_CONFIRM_MODAL, { state: "visible", timeout: navigationTimeout })
+      .then(() => "account is not confirmed - confirm it once in a browser");
+    [redirected, rejected, unconfirmed].forEach((p) => p.catch(() => {}));
+
+    await pw.click(AVALON_CONTINUE_BUTTON);
+    const error = await Promise.race([redirected, rejected, unconfirmed]);
+    if (error) throw new Error(`Login failed: ${error}`);
   }
 
-  await page.waitForSelector(EMAIL_FIELD, { timeout });
+  await pw.waitForSelector(AUTH0_EMAIL_FIELD, { state: "visible", timeout });
+  if ((await pw.inputValue(AUTH0_EMAIL_FIELD)) !== email) {
+    await pw.fill(AUTH0_EMAIL_FIELD, email);
+  }
 
-  await page.type(EMAIL_FIELD, email);
-  await page.type(PASSWORD_FIELD, password);
+  // Auth0 can switch to identifier-first (email, Continue, then password).
+  if (!(await pw.isVisible(AUTH0_PASSWORD_FIELD))) {
+    await pw.click(AUTH0_SUBMIT_BUTTON);
+  }
+  await pw.waitForSelector(AUTH0_PASSWORD_FIELD, { state: "visible", timeout });
+  await pw.fill(AUTH0_PASSWORD_FIELD, password);
+  await passCaptcha(pw, timeout);
 
-  return SUBMIT_BUTTON;
+  const redirected = pw
+    .waitForURL((url: URL) => !isAuth0(url), {
+      timeout: navigationTimeout,
+      waitUntil: "domcontentloaded",
+    })
+    .then(() => "ok" as const);
+  const errorMessage = pw.locator(AUTH0_ERROR).filter({ hasText: /\S/ }).first();
+  const rejected = errorMessage
+    .waitFor({ state: "visible", timeout: navigationTimeout })
+    .then(() => "error" as const);
+  // The losers of the race reject on timeout later; don't let that go unhandled.
+  [redirected, rejected].forEach((p) => p.catch(() => {}));
+
+  await pw.click(AUTH0_SUBMIT_BUTTON);
+  const outcome = await Promise.race([redirected, rejected]);
+
+  if (outcome === "error") {
+    const message = (await errorMessage.innerText()).trim();
+    throw new Error(`Login failed: ${message || "Auth0 rejected the credentials"}`);
+  }
+}
+
+/**
+ * Clicks the Turnstile checkbox (if shown) and waits for Auth0 to receive its
+ * token. Turnstile sometimes passes on its own, so give it a moment first.
+ */
+async function passCaptcha(pw: any, timeout: number): Promise<void> {
+  if (!(await pw.isVisible(AUTH0_CAPTCHA))) return;
+
+  const tokenReady = (ms: number) =>
+    pw
+      .waitForFunction(
+        (sel: string) => !!(document.querySelector(sel) as HTMLInputElement | null)?.value,
+        AUTH0_CAPTCHA_TOKEN,
+        { timeout: ms }
+      )
+      .then(() => true, () => false);
+
+  if (await tokenReady(3000)) return;
+
+  // The checkbox lives in a cross-origin iframe inside a closed shadow root, so
+  // it can't be selected; find the frame and click where the checkbox sits.
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const box = await turnstileBox(pw, timeout);
+    if (box) await pw.mouse.click(box.x + 30, box.y + box.height / 2);
+    if (await tokenReady(8000)) return;
+  }
+
+  throw new Error(
+    "Login failed: Auth0's 'Verify you are human' check did not pass. " +
+      "It fails in headless Chrome - run headed (HEADLESS_MODE=false, under xvfb on CI)."
+  );
+}
+
+async function turnstileBox(pw: any, timeout: number) {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    const frame = pw
+      .frames()
+      .find((f: any) => f.url().includes("challenges.cloudflare.com"));
+    const box = frame && (await (await frame.frameElement()).boundingBox());
+    if (box && box.width > 0) return box;
+    await pw.waitForTimeout(500);
+  }
+  return pw.locator(AUTH0_CAPTCHA).first().boundingBox();
 }
 
 /**
