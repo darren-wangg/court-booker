@@ -87,11 +87,7 @@ export default class ReservationChecker {
             "--disable-sync",
             "--disable-translate",
             "--disable-features=TranslateUI",
-            "--disable-ipc-flooding-protection",
-            "--allow-running-insecure-content",
-            "--ignore-certificate-errors",
-            "--ignore-ssl-errors",
-            "--ignore-certificate-errors-spki-list"
+            "--disable-ipc-flooding-protection"
           ] : [])
         ],
         timeout: NAVIGATION_TIMEOUT,
